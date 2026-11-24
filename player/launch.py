@@ -4,7 +4,7 @@ Serves the submitted ONNX predictor behind the gym_v1 HTTP API. The referee send
 `/act` observation:
 
     {"op": "compress",   "chunks":   [<base64 chunk>, ...]}
-        -> {"payloads": [<base64 stream>, ...]}
+        -> {"payloads": [<base64 stream>, ...], "bits": [<code length of each chunk>, ...]}
     {"op": "decompress", "payloads": [<base64 stream>, ...], "chunk_bytes": <int>}
         -> {"chunks":   [<base64 chunk>, ...]}
 
@@ -90,8 +90,11 @@ class CompressionPlayer(Player):
                     if len({len(c) for c in raw}) != 1 or not raw[0]:
                         raise ValueError("chunks must be non-empty and of equal length")
                     chunks = np.frombuffer(b"".join(raw), dtype=np.uint8).reshape(batch, len(raw[0]))
-                    payloads = codec.compress(chunks, self._predictor.step, self._predictor.initial_state(batch))
-                    return {"payloads": _encode_list(payloads)}
+                    bits = np.zeros(batch)
+                    payloads = codec.compress(
+                        chunks, self._predictor.step, self._predictor.initial_state(batch), bits=bits
+                    )
+                    return {"payloads": _encode_list(payloads), "bits": [round(float(b), 3) for b in bits]}
                 if op == "decompress":
                     length = observation.get("chunk_bytes")
                     if not isinstance(length, int) or isinstance(length, bool) or not 1 <= length <= MAX_CHUNK_BYTES:

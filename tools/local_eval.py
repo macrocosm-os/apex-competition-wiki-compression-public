@@ -5,8 +5,8 @@
 
 It checks the model rules (see the README) and prints the model's work per byte, then cuts
 `--chunks` blocks of 4096 bytes out of `--text`, compresses them, decompresses the result and
-checks it against the original, and prints the compression ratio and how long each direction took
-on this machine. The evaluation gives each direction `deadline_ms` (see fixtures/input.json)
+checks it against the original, re-compresses a subset on its own the way the referee does, and
+prints the compression ratio and how long each direction took on this machine. The evaluation gives each direction `deadline_ms` (see fixtures/input.json)
 on one CPU core, so leave yourself room: shared evaluation hardware is slower than a workstation.
 """
 
@@ -20,11 +20,12 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / "player"), str(ROOT / "tools")]
+sys.path[:0] = [str(ROOT / "player"), str(ROOT / "referee"), str(ROOT / "tools")]
 import codec  # noqa: E402
 import graph_rules  # noqa: E402
 import onnx  # noqa: E402
 from model import Predictor  # noqa: E402
+from referee import INDEPENDENCE_CHUNKS, MAX_RELATIVE_GAP  # noqa: E402
 
 CHUNK_BYTES = 4096
 
@@ -51,11 +52,19 @@ def main() -> None:
     chunks = np.stack([data[b * CHUNK_BYTES : (b + 1) * CHUNK_BYTES] for b in picked])
 
     started = time.monotonic()
-    payloads = codec.compress(chunks, predictor.step, predictor.initial_state(len(chunks)))
+    bits = np.zeros(len(chunks))
+    payloads = codec.compress(chunks, predictor.step, predictor.initial_state(len(chunks)), bits=bits)
     compress_s = time.monotonic() - started
     started = time.monotonic()
     decoded = codec.decompress(payloads, CHUNK_BYTES, predictor.step, predictor.initial_state(len(chunks)))
     decompress_s = time.monotonic() - started
+
+    # The referee's chunk-independence check: a random subset, re-run as its own batch.
+    subset = np.random.default_rng(args.seed + 1).permutation(len(chunks))[: min(INDEPENDENCE_CHUNKS, len(chunks) // 2)]
+    alone = np.zeros(len(subset))
+    if len(subset):
+        codec.compress(chunks[subset], predictor.step, predictor.initial_state(len(subset)), bits=alone)
+    gap = float(np.max(np.abs(bits[subset] - alone) / np.maximum(alone, 1.0))) if len(subset) else 0.0
 
     compressed = sum(len(p) for p in payloads)
     exact = int((decoded == chunks).all(axis=1).sum())
@@ -67,8 +76,11 @@ def main() -> None:
     print(f"compression      {chunks.size / compressed:.4f}x  ({8 * compressed / chunks.size:.4f} bits/byte)")
     print(f"compress         {compress_s:.1f} s")
     print(f"decompress       {decompress_s:.1f} s")
+    print(f"independence     {len(subset)} chunks re-run alone, max gap {gap:.2e} (limit {MAX_RELATIVE_GAP:.0e})")
     if exact != args.chunks:
         raise SystemExit("not lossless: this model would score 0")
+    if gap > MAX_RELATIVE_GAP:
+        raise SystemExit("chunks depend on each other: this model would score 0 (chunk_dependence)")
 
 
 if __name__ == "__main__":

@@ -55,8 +55,12 @@ def _lanes(batch: int) -> np.ndarray:
     return np.arange(batch)
 
 
-def compress(chunks: np.ndarray, step: StepFn, state: np.ndarray) -> list[bytes]:
-    """Compress uint8 chunks [B,L] into one rANS stream per chunk."""
+def compress(chunks: np.ndarray, step: StepFn, state: np.ndarray, bits: np.ndarray | None = None) -> list[bytes]:
+    """Compress uint8 chunks [B,L] into one rANS stream per chunk.
+
+    If `bits` (float64 [B]) is given, each chunk's ideal code length in bits under the quantised
+    predictions is written into it.
+    """
     batch, length = chunks.shape
     lanes = _lanes(batch)
     starts = np.empty((length, batch), dtype=_U)
@@ -71,6 +75,8 @@ def compress(chunks: np.ndarray, step: StepFn, state: np.ndarray) -> list[bytes]
         freqs[t] = freq[lanes, symbols]
         starts[t] = cdf[lanes, symbols]
         tokens = symbols.astype(np.int64)
+    if bits is not None:
+        bits[:] = (PRECISION - np.log2(freqs.astype(np.float64))).sum(axis=0)
 
     # rANS is last-in first-out: encode back to front so the decoder runs front to back.
     x = np.full(batch, RANS_L, dtype=_U)

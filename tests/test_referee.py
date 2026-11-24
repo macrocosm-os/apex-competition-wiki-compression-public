@@ -19,13 +19,14 @@ from helpers import (
     infinite_model,
     nan_model,
     noisy_model,
+    shared_rows_model,
     random_weights_model,
     save,
     synthetic_text,
     uniform_model,
 )
 from pool import Pool
-from referee import RECORD_FORMAT, CompressionReferee
+from referee import MAX_RELATIVE_GAP, RECORD_FORMAT, CompressionReferee
 from read_records import load, summarise
 
 TRAIN_TEXT = synthetic_text(200_000, 11)
@@ -65,7 +66,10 @@ def test_reference_predictor_scores_above_zero(pool, tmp_path):
     assert result.terminal_reason == "completed" and result.winner == 0
     assert result.raw_scores[0] > 0
     assert details["compressed_bytes"] < details["original_bytes"]
-    assert [c["status"] for c in details["calls"]] == ["ok", "ok"]
+    assert [(c["call"], c["status"]) for c in details["calls"]] == [
+        ("compress", "ok"), ("decompress", "ok"), ("independence", "ok")
+    ]
+    assert details["independence"] == {"passed": True, "chunks": CONFIG["num_chunks"] // 2, "max_relative_gap": 0.0}
 
 
 def test_same_submission_same_round_same_score(pool, tmp_path):
@@ -120,6 +124,24 @@ def test_metadata_fits_the_platform_envelope(pool, tmp_path):
     failed = _evaluate_model(pool, bigram_model(TRAIN_TEXT), tmp_path, {"deadline_ms": 1}).metadata
     _assert_platform_envelope(failed)
     assert not failed["metrics"]
+
+
+def test_a_model_that_shares_between_chunks_scores_zero(pool, tmp_path):
+    result = _evaluate_model(pool, shared_rows_model(TRAIN_TEXT), tmp_path)
+    independence = result.metadata["details"]["independence"]
+    assert result.raw_scores == [0.0] and result.winner == -1
+    assert result.terminal_reason == "chunk_dependence"
+    assert not independence["passed"] and independence["max_relative_gap"] > MAX_RELATIVE_GAP
+
+
+def test_missing_code_lengths_fail_the_independence_check(pool, tmp_path):
+    player = launch.CompressionPlayer(save(bigram_model(TRAIN_TEXT), tmp_path / "submission.onnx"))
+    fake = FakePlayer(lambda o: {k: v for k, v in player.act(o, 60_000).items() if k != "bits"})
+    try:
+        result = _evaluate(pool, fake.url, tmp_path)
+    finally:
+        fake.close()
+    assert result.raw_scores == [0.0] and result.terminal_reason == "chunk_dependence"
 
 
 def test_rejected_model_never_becomes_ready(tmp_path):

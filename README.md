@@ -26,7 +26,9 @@ a better model of the text.
    chunk into its own stream.
 3. The referee sends the 512 streams back in one `decompress` call. The player runs your model
    again, this time on the bytes it has decoded so far, and returns the text.
-4. The score is the total size of the text divided by the total size of the streams.
+4. The referee compresses a random subset of up to 64 of the chunks again, in a different order,
+   as a batch of their own, and compares each chunk's code length with the first pass.
+5. The score is the total size of the text divided by the total size of the streams.
 
 Every chunk is compressed on its own, starting from the same blank state. Nothing learned in one
 chunk is available in another, and nothing carries over from `compress` to `decompress` except the
@@ -37,6 +39,8 @@ streams themselves.
 - **Every chunk must come back byte for byte.** If any chunk does not, the evaluation scores 0.
   Your model therefore has to be deterministic: the same inputs must give the same logits.
 - **The streams must be smaller than the text.** If they are not, the evaluation scores 0.
+- **Each chunk must be coded the same on its own.** If any chunk's code length in step 4 differs
+  from the first pass by more than 0.01%, the evaluation scores 0 (`chunk_dependence`).
 - **Each call has a deadline** (`deadline_ms` in the round input, 240 s). A call that is not
   answered in time produces no result and the evaluation scores 0.
 - Otherwise the score is the compression ratio. Nothing else enters it — in particular not how
@@ -73,9 +77,10 @@ GPU and no network.
 
 ### Model rules
 
-Every submission is checked when it is uploaded, and again whenever it defends the top spot at the
-start of a round. A model that breaks a rule is rejected with the reason, before it is evaluated.
-`tools/local_eval.py` checks all but the last rule and prints your model's work.
+Rules 1–4 are checked when a submission is uploaded, and again whenever it defends the top spot at
+the start of a round: a model that breaks one is rejected with the reason, before it is evaluated.
+Rule 5 is checked in every evaluation (step 4 above). `tools/local_eval.py` checks all five and
+prints your model's work.
 
 1. **Operators** from the standard ONNX domain, from this set only:
    - matrix multiply: `MatMul`, `Gemm`, `MatMulInteger`, `QLinearMatMul`; recurrent cells: `GRU`,
@@ -189,7 +194,7 @@ when a model is too slow.
 After a round completes, each submission's evaluation exposes:
 
 - **Result metadata** — compression ratio, bits per byte, how many chunks were restored exactly,
-  the ratio per compressibility band, and the status and latency of both calls.
+  the ratio per compressibility band, and the status and latency of each call.
 - **`history/chunks.jsonl`** — one row per chunk: its band, its size, the size of your stream for
   it, the size the reference model reaches on it, and whether it was restored exactly.
   `tools/read_records.py` reads it, re-derives the score from it and lists your worst chunks.

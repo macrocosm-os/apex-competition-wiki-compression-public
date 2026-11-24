@@ -74,3 +74,24 @@ def test_damaged_streams_decode_to_something_else(tmp_path, damage):
     assert decoded.shape == chunks.shape
     assert not (decoded[0] == chunks[0]).all()
     assert (decoded[1:] == chunks[1:]).all()
+
+
+def test_reported_code_lengths_match_the_streams(tmp_path):
+    predictor = Predictor(save(bigram_model(synthetic_text(60_000, 1)), tmp_path / "m.onnx"))
+    chunks = _chunks(16, 300)
+    bits = np.zeros(len(chunks))
+    payloads = codec.compress(chunks, predictor.step, predictor.initial_state(len(chunks)), bits=bits)
+    assert payloads == codec.compress(chunks, predictor.step, predictor.initial_state(len(chunks)))
+    # The stream is the ideal code length plus the 8-byte final state, rounded up to 32-bit words.
+    for b, payload in zip(bits, payloads):
+        assert 0 < b <= 8 * (len(payload) - codec.STATE_BYTES) + 32
+        assert 8 * (len(payload) - codec.STATE_BYTES) <= b + 64
+
+
+def test_a_chunks_code_length_does_not_depend_on_its_batch(tmp_path):
+    predictor = Predictor(save(bigram_model(synthetic_text(60_000, 1)), tmp_path / "m.onnx"))
+    chunks = _chunks(16, 300)
+    together, alone = np.zeros(16), np.zeros(4)
+    codec.compress(chunks, predictor.step, predictor.initial_state(16), bits=together)
+    codec.compress(chunks[[9, 2, 14, 5]], predictor.step, predictor.initial_state(4), bits=alone)
+    assert np.allclose(together[[9, 2, 14, 5]], alone, rtol=1e-9)

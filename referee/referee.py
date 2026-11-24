@@ -2,7 +2,9 @@
 
 Draws the round's chunks from the text pool, asks the player to compress them, then hands the
 streams back and asks for the text. A chunk counts when the text that comes back is identical to
-the text that went in. Scoring rules are in scoring.py.
+the text that went in. Then it compresses a random subset of the chunks again as a batch of their
+own: a chunk whose code length changes with the company it keeps scores the evaluation 0.
+Scoring rules are in scoring.py.
 
 Alongside /data/result.json the referee writes /data/history/chunks.jsonl: one row per chunk with
 its size, its compressibility band, the size of its stream and its outcome.
@@ -15,6 +17,8 @@ import base64
 import binascii
 import http.client
 import json
+import math
+import secrets
 import sys
 import time
 from dataclasses import asdict
@@ -32,6 +36,10 @@ DEFAULT_NUM_CHUNKS = 512
 MAX_NUM_CHUNKS = 1024
 DEFAULT_DEADLINE_MS = 240_000
 MAX_DEADLINE_MS = 600_000
+# Each chunk must be modelled on its own: a random subset, re-run as its own batch, must give every
+# chunk the same code length to within MAX_RELATIVE_GAP.
+INDEPENDENCE_CHUNKS = 64
+MAX_RELATIVE_GAP = 1e-4
 
 
 def _b64(data: bytes) -> str:
@@ -53,6 +61,16 @@ def _byte_strings(value: Any, key: str, count: int, max_bytes: int) -> list[byte
                 decoded = None
         out.append(decoded if decoded is not None and len(decoded) <= max_bytes else None)
     return out
+
+
+def _code_bits(value: Any, count: int) -> list[float] | None:
+    """The player's per-chunk code lengths, or None if they are not `count` finite numbers."""
+    items = value.get("bits") if isinstance(value, dict) else None
+    if not isinstance(items, list) or len(items) != count:
+        return None
+    if not all(isinstance(b, (int, float)) and not isinstance(b, bool) and math.isfinite(b) for b in items):
+        return None
+    return [float(b) for b in items]
 
 
 class CompressionReferee(Referee):
@@ -92,6 +110,7 @@ class CompressionReferee(Referee):
         )
         calls.append({"call": "compress", "status": status, "latency_s": round(latency, 3)})
         payloads = _byte_strings(action, "payloads", len(chunks), 2 * size)
+        full_bits = _code_bits(action, len(chunks))
         terminal_reason = "completed"
         if payloads is None:
             payloads = [None] * len(chunks)
@@ -133,6 +152,12 @@ class CompressionReferee(Referee):
             terminal_reason = "not_lossless"
         elif terminal_reason == "completed" and total.raw_score == 0.0:
             terminal_reason = "no_compression"
+        independence = None
+        if terminal_reason == "completed":
+            independence = self._independence(player, chunks, full_bits, deadline_ms, calls)
+            if not independence["passed"]:
+                terminal_reason = "chunk_dependence"
+        raw_score = total.raw_score if terminal_reason == "completed" else 0.0
 
         records_written = self._write_records(results) if cfg.get("record_history", True) else 0
         strata = []
@@ -161,7 +186,7 @@ class CompressionReferee(Referee):
         metadata = {
             "schema_version": 1,
             "summary": [
-                {"key": "compression_ratio", "label": "Compression ratio", "value": round(total.raw_score, 4)},
+                {"key": "compression_ratio", "label": "Compression ratio", "value": round(raw_score, 4)},
                 {"key": "bits_per_byte", "label": "Bits per byte", "value": round(total.bits_per_byte, 4)},
                 {"key": "exact_chunks", "label": "Chunks restored exactly", "value": total.exact_chunks},
                 {"key": "reference_ratio", "label": "Reference ratio", "value": round(total.reference_ratio, 4)},
@@ -180,7 +205,7 @@ class CompressionReferee(Referee):
             "details": {
                 "record_format": RECORD_FORMAT,
                 "terminal_reason": terminal_reason,
-                "raw_score": total.raw_score,
+                "raw_score": raw_score,
                 "total_chunks": total.total_chunks,
                 "chunk_bytes": size,
                 "original_bytes": total.original_bytes,
@@ -189,17 +214,37 @@ class CompressionReferee(Referee):
                 "region": str(cfg.get("region", "live")),
                 "deadline_ms": deadline_ms,
                 "calls": calls,
+                "independence": independence,
                 "history_rows": records_written,
                 "eval_time_in_seconds": round(time.monotonic() - started, 3),
             },
         }
         return GameResult(
-            raw_scores=[total.raw_score],
-            winner=0 if total.raw_score > 0 else -1,
+            raw_scores=[raw_score],
+            winner=0 if raw_score > 0 else -1,
             terminal_reason=terminal_reason,
             steps=len(calls),
             metadata=metadata,
         )
+
+    def _independence(
+        self, player: PlayerClient, chunks: list[Chunk], full_bits: list[float] | None, deadline_ms: int,
+        calls: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Re-compress a random subset, in random order, and compare each chunk's code length."""
+        count = min(INDEPENDENCE_CHUNKS, len(chunks) // 2)
+        if count < 1:
+            return {"passed": True, "chunks": 0, "max_relative_gap": 0.0}
+        subset = secrets.SystemRandom().sample(range(len(chunks)), count)
+        action, status, latency = self._call(
+            player, {"op": "compress", "chunks": [_b64(chunks[i].data) for i in subset]}, deadline_ms
+        )
+        calls.append({"call": "independence", "status": status, "latency_s": round(latency, 3)})
+        alone = _code_bits(action, count)
+        if full_bits is None or alone is None:
+            return {"passed": False, "chunks": count, "max_relative_gap": None}
+        gap = max(abs(full_bits[i] - b) / max(b, 1.0) for i, b in zip(subset, alone))
+        return {"passed": gap <= MAX_RELATIVE_GAP, "chunks": count, "max_relative_gap": round(gap, 8)}
 
     def run(self) -> None:
         """Same contract as Referee.run, except that a player that never becomes ready is scored."""

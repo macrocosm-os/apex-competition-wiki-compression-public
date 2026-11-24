@@ -120,6 +120,49 @@ def noisy_model(text: bytes) -> onnx.ModelProto:
     )
 
 
+def table_plus_model(text: bytes, nodes: list, initializers: list, term: str, state: int = 1) -> onnx.ModelProto:
+    """logits = bigram_table[token] + `term`, where `nodes` compute `term` from "base" (the bigram logits)."""
+    table = numpy_helper.to_array(bigram_model(text).graph.initializer[0])
+    return _model(
+        [helper.make_node("Gather", ["table", "tokens"], ["base"], axis=0), *nodes,
+         helper.make_node("Add", ["base", term], ["logits"]),
+         helper.make_node("Identity", ["state_in"], ["state_out"])],
+        [numpy_helper.from_array(table, "table"), *initializers],
+        state=state,
+    )
+
+
+def loop_model(text: bytes) -> onnx.ModelProto:
+    """A bigram predictor routed through a Loop."""
+    body = helper.make_graph(
+        [helper.make_node("Identity", ["c"], ["c_out"]), helper.make_node("Identity", ["v"], ["v_out"])],
+        "body",
+        [helper.make_tensor_value_info("i", TensorProto.INT64, []),
+         helper.make_tensor_value_info("c", TensorProto.BOOL, []),
+         helper.make_tensor_value_info("v", TensorProto.FLOAT, None)],
+        [helper.make_tensor_value_info("c_out", TensorProto.BOOL, []),
+         helper.make_tensor_value_info("v_out", TensorProto.FLOAT, None)],
+    )
+    return table_plus_model(
+        text,
+        [helper.make_node("Loop", ["trips", "yes", "zero"], ["looped"], body=body)],
+        [numpy_helper.from_array(np.array(3, np.int64), "trips"), numpy_helper.from_array(np.array(True), "yes"),
+         numpy_helper.from_array(np.array(0.0, np.float32), "zero")],
+        "looped",
+    )
+
+
+def shared_rows_model(text: bytes) -> onnx.ModelProto:
+    """A bigram predictor plus half the batch-wide mean of its logits."""
+    return table_plus_model(
+        text,
+        [helper.make_node("ReduceMean", ["base"], ["shared"], axes=[0]),
+         helper.make_node("Mul", ["shared", "half"], ["mix"])],
+        [numpy_helper.from_array(np.array(0.5, np.float32), "half")],
+        "mix",
+    )
+
+
 def save(model: onnx.ModelProto, path: Path) -> Path:
     path.write_bytes(model.SerializeToString())
     return path
