@@ -19,7 +19,7 @@ resources:
 # image: it loads the miner's ONNX predictor and runs it behind the fixed entropy coder.
 image:
   ref: ghcr.io/macrocosm-os/apex-wiki-compression-player
-  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # Filled by release CI
+  digest: sha256:ecddcee8c4c7f4fbe5a427b9d75932373fbecadf21bf6ab13c11082eee5b2d84
 
 # ONNX artifact: the miner submits a next-byte predictor, not code. The player image validates
 # the interface at load time (tokens [batch] int64 + state_in [batch,S] float32 -> logits
@@ -83,7 +83,7 @@ referee:
   protocol: gym_v1
   image:
     ref: ghcr.io/macrocosm-os/apex-wiki-compression-referee
-    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000 # Filled by release CI
+    digest: sha256:5d0708abb33a96bc1feb365381147d43f28841925922cac0b763f236d206f0ff
   timeout_s: 1100
 
 signature:
