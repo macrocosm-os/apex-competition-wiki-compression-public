@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "wiki_compression round input",
+  "description": "Evaluation shape for one round. The chunks themselves are drawn inside the referee from `seed`, so the text differs every round.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "seed",
+    "num_chunks",
+    "deadline_ms"
+  ],
+  "properties": {
+    "seed": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Round seed: selects which chunks of the pool are evaluated. Must be fresh each round and must not be published while the round is open. Required rather than optional on purpose: a missing seed would silently freeze the draw instead of failing.",
+      "examples": [
+        1
+      ]
+    },
+    "num_chunks": {
+      "type": "integer",
+      "minimum": 64,
+      "maximum": 1024,
+      "multipleOf": 64,
+      "default": 512,
+      "description": "Chunks per evaluation, split evenly over the pool's 64 compressibility bands. Each chunk is 4096 bytes. This value sets both the score noise a round carries and the work a model must finish inside deadline_ms."
+    },
+    "deadline_ms": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 600000,
+      "default": 240000,
+      "description": "Wall-clock budget for the compress call and, separately, for the decompress call. A call that overruns it produces no result. Two of these plus player start-up must fit inside referee.timeout_s."
+    },
+    "region": {
+      "type": "string",
+      "enum": [
+        "live",
+        "holdout"
+      ],
+      "default": "live",
+      "description": "Which part of the pool to draw from. Live rounds use `live`; `holdout` is reserved for out-of-band checks."
+    },
+    "record_history": {
+      "type": "boolean",
+      "default": true,
+      "description": "Write the per-chunk record file /data/history/chunks.jsonl (about 80 KB at 512 chunks)."
+    }
+  }
+}

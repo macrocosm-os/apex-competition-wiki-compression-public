@@ -1,0 +1,47 @@
+# Unit tests plus one real two-container evaluation on a synthetic pool. Needs no secrets and no
+# evaluation text: the pool here is generated, so the numbers mean nothing beyond "the loop runs".
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Deliberately without the toolkit installed, so the vendored gym_v1 is the only one importable,
+  # which is the situation inside the images.
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install --quiet -r requirements-dev.txt
+      - run: python -m pytest tests -q
+
+  loop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install --quiet -r requirements-dev.txt
+      - name: Build a synthetic pool and the images
+        run: |
+          python tools/make_synthetic_source.py /tmp/source.txt
+          python tools/build_pool.py --source /tmp/source.txt --skip-bytes 1000000 --out referee/pool
+          docker build -q -f player/Dockerfile  -t wiki-player  .
+          docker build -q -f referee/Dockerfile -t wiki-referee .
+      - name: The reference model scores above zero through the full loop
+        run: |
+          tools/run_local.sh baseline/baseline.onnx fixtures/input.smoke.json out
+          python - <<'PY'
+          import json
+          result = json.load(open("out/result.json"))
+          assert result["terminal_reason"] == "completed", result["terminal_reason"]
+          assert result["raw_scores"][0] > 1.0, result["raw_scores"]
+          PY
+          python tools/read_records.py out/history/chunks.jsonl

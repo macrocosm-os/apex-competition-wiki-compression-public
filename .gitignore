@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.DS_Store
+.pytest_cache/
+/data/
+/out/
+# The evaluation pool is built by tools/build_pool.py and never committed.
+/referee/pool/

@@ -1,0 +1,5 @@
+{
+  "seed": 7,
+  "num_chunks": 64,
+  "deadline_ms": 60000
+}
