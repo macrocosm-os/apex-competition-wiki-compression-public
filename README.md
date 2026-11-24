@@ -212,7 +212,8 @@ After a round completes, each submission's evaluation exposes:
 | `tools/` | `local_eval.py`, `graph_rules.py` (the model rules and the work count), `run_local.sh`, `read_records.py`, `build_pool.py`, `reference.py`. |
 | `tests/` | Unit tests and an in-process run of the whole loop. `pytest tests -q`. |
 | `player/gym_v1/`, `referee/gym_v1/` | Vendored copy of the toolkit's `gym_v1` package. Do not hand-edit. |
-| `.github/workflows/ci.yml` | The tests and a two-container run on a synthetic pool. |
+| `spec.yaml` | The competition spec the platform registers: resources, submission contract, images, signing identity. |
+| `.github/workflows/` | `ci.yml` (spec preflight, tests, a two-container run on a synthetic pool) and `release.yml` (pool, images, signatures). |
 
 Built with the [apex-competitions-builder](https://github.com/macrocosm-os/apex-competitions-builder)
 toolkit, from the [hello-world](https://github.com/macrocosm-os/apex-competition-hello-world)

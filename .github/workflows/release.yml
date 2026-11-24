@@ -1,0 +1,146 @@
+# RELEASE WORKFLOW — builds the evaluation pool from a pinned source, smoke-tests the full
+# two-container loop on it, then builds, pushes and keyless-signs (cosign/OIDC) the player and
+# referee images. Model-rule screening is the platform's shared screener (see spec.yaml).
+#
+# The spec's `signature.cosign_identity` points at THIS file's path, so keep the path
+# `.github/workflows/release.yml` and the repo name stable — changing either breaks the
+# platform's signature verification at sync time.
+#
+# Repository configuration this workflow needs:
+#   secret   POOL_SALT    64 hex characters. Keys the per-round draw; never changes between
+#                         releases unless the draw is meant to change.
+#   variable POOL_SHA256  sha256 of pool.bin, printed in the first run's summary. Once set, a
+#                         release whose pool differs fails instead of shipping different text.
+#
+# The referee image holds the pool and POOL_SALT: its package must stay PRIVATE.
+#
+# After a successful tagged run, copy the two digests from the job summary into spec.yaml
+# (`image.digest` and `referee.image.digest`). The platform pins by digest and rejects tags.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write            # required for keyless cosign signing
+
+env:
+  TOOLKIT_REPO: macrocosm-os/apex-competitions-builder
+  TOOLKIT_REF: 49eb05e22a142ef2fe077545cc3e47ee3d9e86be
+  SOURCE_URL: https://mattmahoney.net/dc/enwik9.zip
+  SOURCE_BYTES: "1000000000"
+  # sha256 of enwik8, which is the first 100,000,000 bytes of enwik9 and the public development
+  # set. It is skipped from the pool and doubles as the integrity check on the download.
+  DEV_SET_SHA256: 2b49720ec4d78c3c9fabaee6e4179a5e997302b3a70029f30f2d582218c024a8
+  DEV_SET_BYTES: "100000000"
+  # The pool is the next 400 MB. The rest of the source never enters an image.
+  POOL_BYTES: "400000000"
+  IMAGE_PREFIX: ghcr.io/macrocosm-os/apex-wiki-compression
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.TOOLKIT_REPO }}", ref: "${{ env.TOOLKIT_REF }}", path: toolkit }
+      - run: python -m pip install --quiet ./toolkit
+      - run: apex-dev preflight --spec spec.yaml --input fixtures/input.json
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install --quiet -r requirements-dev.txt
+      - run: python -m pytest tests -q
+
+  images:
+    needs: [preflight, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m pip install --quiet -r requirements-dev.txt
+
+      - name: Build the evaluation pool
+        env:
+          POOL_SALT: ${{ secrets.POOL_SALT }}
+          POOL_SHA256: ${{ vars.POOL_SHA256 }}
+        run: |
+          if ! [[ "$POOL_SALT" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::secret POOL_SALT must be set to 64 hex characters"; exit 1
+          fi
+          curl -sSfL --retry 3 -o /tmp/source.zip "$SOURCE_URL"
+          unzip -q -o /tmp/source.zip -d /tmp/source
+          python tools/build_pool.py --source /tmp/source/enwik9 --out referee/pool \
+            --expect-source-bytes "$SOURCE_BYTES" \
+            --skip-bytes "$DEV_SET_BYTES" --expect-skipped-sha256 "$DEV_SET_SHA256" \
+            --max-pool-bytes "$POOL_BYTES" ${POOL_SHA256:+--expect-pool-sha256 "$POOL_SHA256"} \
+            --salt-hex "$POOL_SALT" > /tmp/manifest.json
+          {
+            echo "### pool"
+            echo '```json'
+            cat /tmp/manifest.json
+            echo '```'
+            [ -n "$POOL_SHA256" ] || echo "> Set repository variable \`POOL_SHA256\` to the \`pool_sha256\` above."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the images
+        run: |
+          docker build -f player/Dockerfile  -t "$IMAGE_PREFIX-player:${{ github.ref_name }}"  .
+          docker build -f referee/Dockerfile -t "$IMAGE_PREFIX-referee:${{ github.ref_name }}" .
+
+      - name: The reference model scores through the full loop, twice, identically
+        run: |
+          export PLAYER_IMAGE="$IMAGE_PREFIX-player:${{ github.ref_name }}"
+          export REFEREE_IMAGE="$IMAGE_PREFIX-referee:${{ github.ref_name }}"
+          tools/run_local.sh baseline/baseline.onnx fixtures/input.json out1 | tee -a "$GITHUB_STEP_SUMMARY"
+          tools/run_local.sh baseline/baseline.onnx fixtures/input.json out2
+          python - <<'PY'
+          import json
+          a, b = (json.load(open(f"{d}/result.json")) for d in ("out1", "out2"))
+          assert a["terminal_reason"] == "completed", a["terminal_reason"]
+          assert a["raw_scores"][0] > 2.0, a["raw_scores"]
+          assert a["raw_scores"] == b["raw_scores"], (a["raw_scores"], b["raw_scores"])
+          slowest = max(c["latency_s"] for c in a["metadata"]["details"]["calls"])
+          assert slowest < 120, f"reference model used {slowest}s of a 240s deadline on this runner"
+          PY
+          python tools/read_records.py out1/history/chunks.jsonl
+
+      - uses: docker/login-action@v3
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@v3
+        if: startsWith(github.ref, 'refs/tags/')
+
+      - name: Push, sign and report digests
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          for name in player referee; do
+            IMAGE="$IMAGE_PREFIX-$name"
+            docker push "$IMAGE:${{ github.ref_name }}"
+            DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:${{ github.ref_name }}" | cut -d@ -f2)
+            cosign sign --yes "$IMAGE@$DIGEST"
+            {
+              echo "### $name"
+              echo '```yaml'
+              echo "ref: $IMAGE"
+              echo "digest: $DIGEST"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            if ! grep -q "$DIGEST" spec.yaml; then
+              echo "::warning::spec.yaml does not pin the $name digest just built ($DIGEST). Commit it before requesting activation."
+            fi
+          done

@@ -10,7 +10,23 @@ on:
 permissions:
   contents: read
 
+env:
+  TOOLKIT_REPO: macrocosm-os/apex-competitions-builder
+  TOOLKIT_REF: 49eb05e22a142ef2fe077545cc3e47ee3d9e86be
+
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.TOOLKIT_REPO }}", ref: "${{ env.TOOLKIT_REF }}", path: toolkit }
+      - run: python -m pip install --quiet ./toolkit
+      - run: apex-dev preflight --spec spec.yaml --input fixtures/input.json
+      - run: apex-dev preflight --spec spec.yaml --input fixtures/input.smoke.json
+
   # Deliberately without the toolkit installed, so the vendored gym_v1 is the only one importable,
   # which is the situation inside the images.
   tests:
