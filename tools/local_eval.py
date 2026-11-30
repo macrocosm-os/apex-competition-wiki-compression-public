@@ -6,8 +6,8 @@
 It checks the model rules (see the README) and prints the model's work per byte, then cuts
 `--chunks` blocks of 4096 bytes out of `--text`, compresses them, decompresses the result and
 checks it against the original, re-compresses a subset on its own the way the referee does, and
-prints the compression ratio and how long each direction took on this machine. The evaluation gives each direction `deadline_ms` (see fixtures/input.json)
-on one CPU core, so leave yourself room: shared evaluation hardware is slower than a workstation.
+prints the compression ratio and how long each direction took on this machine. The evaluation
+gives each direction `deadline_ms` (see fixtures/input.json) on one CPU core.
 """
 
 from __future__ import annotations

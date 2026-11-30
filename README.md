@@ -105,8 +105,7 @@ prints your model's work.
    input element, 36 for softmax and 250 for `LayerNormalization`; per lookup or write index, 250
    into a tensor of up to 262,144 values and 5,000 into a larger one; and 11,000 per operator per
    step, shared by the chunks. Work must grow in proportion to the number of chunks. The
-   reference model needs about 750,000; a model at the limit takes under half of the 240 s
-   deadline per direction.
+   reference model needs about 750,000.
 4. **Every weight is used** by an operator.
 5. **Each chunk is modelled on its own**: a chunk's predictions must not depend on the other chunks
    in the evaluation or on how many there are.

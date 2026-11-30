@@ -8,8 +8,7 @@ process_type: cpu
 # cpu_limit 2 with a single-threaded model: one core runs ONNX Runtime, the other carries the
 # HTTP server, the interpreter and the entropy coder, so the model's time budget is not shared
 # with the harness. Memory sampled under these limits with the reference model: player ~105 MiB,
-# referee ~30 MiB. The headroom is for larger models and their per-stream state (512 streams x
-# state_size x 4 bytes, held twice during a step: 1 GiB at the largest state_size).
+# referee ~30 MiB.
 resources:
   cpu_limit: 2
   mem_limit: 2Gi
@@ -23,11 +22,11 @@ image:
 
 # ONNX artifact: the miner submits a next-byte predictor, not code. The player image validates
 # the interface at load time (tokens [batch] int64 + state_in [batch,S] float32 -> logits
-# [batch,256] + state_out [batch,S]). The Layer-2 screen (entrypoints.screen) enforces the model
-# rules in the README: allowed operators, fixed shapes, work per byte and independent chunks.
+# [batch,256] + state_out [batch,S]). The Layer-2 screen (entrypoints.screen) enforces model
+# rules 1-4 in the README: allowed operators, fixed shapes, work per byte and every weight used.
+# The referee checks rule 5, independent chunks, in every evaluation.
 #
-# 32 MB is roughly 8M float32 parameters. The binding compute limit is the screen's work budget,
-# which keeps a model that passes it well inside deadline_ms.
+# 32 MB is roughly 8M float32 parameters.
 submission:
   artifact_type: onnx
   max_size_mb: 32
@@ -62,9 +61,9 @@ entrypoints:
       port: 8000
       readiness_path: /health
       protocol: gym_v1
-  # The platform's shared ONNX screen (macrocosm-os/apex-screeners, onnx-v0.1.0; the spec-syncer
-  # trusts its signature): model rules 1-4 at the round's batch size, on every upload including the
-  # leader's round-start resubmission. Rule 5 (chunk independence) is checked by the referee.
+  # The platform's shared ONNX screen: model rules 1-4 at the round's batch size, on every upload
+  # including the leader's round-start resubmission. Rule 5 (chunk independence) is checked by the
+  # referee.
   screen:
     image:
       ref: ghcr.io/macrocosm-os/apex-screener-onnx
