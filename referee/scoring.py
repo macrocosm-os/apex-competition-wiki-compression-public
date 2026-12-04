@@ -11,7 +11,7 @@ whose streams are not smaller than the text, scores 0.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 EXACT = "exact"
 MISMATCH = "mismatch"
@@ -27,12 +27,25 @@ class ChunkResult:
     compressed_bytes: int
     outcome: str
 
-    def row(self) -> dict:
-        row = asdict(self)
-        row["bits_per_byte"] = (
-            round(8 * self.compressed_bytes / self.original_bytes, 4) if self.outcome == EXACT else None
-        )
-        return row
+
+def band_rows(results: list[ChunkResult]) -> list[dict]:
+    """One row per compressibility band, totalled over its chunks; streams count only when exact."""
+    rows = []
+    for band in sorted({r.stratum for r in results}):
+        members = [r for r in results if r.stratum == band]
+        exact = [r for r in members if r.outcome == EXACT]
+        original = sum(r.original_bytes for r in members)
+        compressed = sum(r.compressed_bytes for r in exact)
+        rows.append({
+            "band": band,
+            "chunks": len(members),
+            "exact_chunks": len(exact),
+            "original_bytes": original,
+            "reference_bytes": sum(r.reference_bytes for r in members),
+            "compressed_bytes": compressed,
+            "bits_per_byte": round(8 * compressed / original, 4) if len(exact) == len(members) else None,
+        })
+    return rows
 
 
 @dataclass(frozen=True)

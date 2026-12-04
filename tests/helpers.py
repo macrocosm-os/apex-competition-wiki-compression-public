@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bz2
 import json
 import subprocess
 import sys
@@ -36,15 +37,46 @@ def synthetic_text(num_bytes: int, seed: int = 0) -> bytes:
     return bytes(out[:num_bytes])
 
 
-def build_pool(root: Path, num_blocks: int = 1024, block_bytes: int = 256, seed: int = 0) -> Path:
-    source = root / "source.txt"
-    source.write_bytes(synthetic_text(FIT_BYTES, seed + 1000) + synthetic_text(num_blocks * block_bytes, seed))
+def _escape(text: bytes) -> bytes:
+    return text.replace(b"&", b"&amp;").replace(b"<", b"&lt;").replace(b">", b"&gt;").replace(b'"', b"&quot;")
+
+
+def synthetic_dump(num_bytes: int, seed: int = 0) -> bytes:
+    """A pages-articles-style XML dump of at least `num_bytes`, its page text made by synthetic_text."""
+    rng = np.random.default_rng(seed)
+    out = bytearray(b'<mediawiki xml:lang="en">\n  <siteinfo>\n    <sitename>Synthetic</sitename>\n  </siteinfo>\n')
+    page_id = 10
+    while len(out) < num_bytes:
+        body = _escape(synthetic_text(int(rng.integers(100, 4000)), seed * 1_000_003 + page_id))
+        out += (
+            f"  <page>\n    <title>Page {page_id}</title>\n    <ns>0</ns>\n    <id>{page_id}</id>\n"
+            f"    <revision>\n      <id>{page_id * 7 + 3}</id>\n"
+            f'      <text bytes="{len(body)}" xml:space="preserve">'
+        ).encode() + body + b"</text>\n    </revision>\n  </page>\n"
+        page_id += int(rng.integers(1, 20))
+    return bytes(out + b"</mediawiki>\n")
+
+
+def build_pool(root: Path, num_blocks: int = 1024, block_bytes: int = 256, seed: int = 0,
+               salt_hex: str = "00" * 32, sample_rate: float = 0.5, dump: bytes | None = None,
+               check: bool = True, source: str = "file", dump_name: str = "dump.xml") -> Path:
+    """Builds a pool from a synthetic dump about three times its size; returns the pool directory.
+
+    `source` is how the builder reads the dump: "file" (plain XML), "bz2" or "stdin".
+    """
+    dump = dump if dump is not None else synthetic_dump(3 * num_blocks * block_bytes, seed)
+    (root / "dump.xml").write_bytes(dump)
+    if source == "bz2":
+        (root / "dump.xml.bz2").write_bytes(bz2.compress(dump))
+    (root / "reference.txt").write_bytes(synthetic_text(FIT_BYTES, seed + 1000))
     out = root / "pool"
+    dump_arg = {"file": str(root / "dump.xml"), "bz2": str(root / "dump.xml.bz2"), "stdin": "-"}[source]
     subprocess.run(
-        [sys.executable, str(ROOT / "tools" / "build_pool.py"), "--source", str(source), "--out", str(out),
-         "--skip-bytes", str(FIT_BYTES), "--block-bytes", str(block_bytes), "--num-strata", "16",
-         "--salt-hex", "00" * 32],
-        check=True, capture_output=True,
+        [sys.executable, str(ROOT / "tools" / "build_pool.py"), "--dump", dump_arg, "--dump-name", dump_name,
+         "--reference-text", str(root / "reference.txt"), "--out", str(out),
+         "--pool-bytes", str(num_blocks * block_bytes), "--block-bytes", str(block_bytes), "--num-strata", "16",
+         "--sample-rate", str(sample_rate), "--salt-hex", salt_hex, "--work-dir", str(root)],
+        input=dump if source == "stdin" else None, check=check, capture_output=True,
     )
     return out
 

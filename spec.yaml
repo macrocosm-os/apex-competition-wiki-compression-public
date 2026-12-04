@@ -1,6 +1,6 @@
 schema: apex.competition.v1
 id: wiki_compression
-version: 0.1.3
+version: 0.2.0
 display_name: "Wiki Compression"
 kind: solo
 process_type: cpu
