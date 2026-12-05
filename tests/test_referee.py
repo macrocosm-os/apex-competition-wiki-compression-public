@@ -218,11 +218,13 @@ def test_player_sees_text_but_no_seed_or_reference(pool, tmp_path):
 def test_records_match_the_result(pool, tmp_path):
     result = _evaluate_model(pool, bigram_model(TRAIN_TEXT), tmp_path)
     details = result.metadata["details"]
-    path = tmp_path / "history" / "chunks.jsonl"
+    path = tmp_path / "history" / "bands.jsonl"
     rows = load(path)
-    assert len(rows) == CONFIG["num_chunks"] == details["history_rows"]
+    assert len(rows) == len(result.metadata["units"]) == details["history_rows"]
     assert all(row["format"] == RECORD_FORMAT for row in rows)
-    assert sorted(row["index"] for row in rows) == list(range(len(rows)))
+    assert sorted(row["band"] for row in rows) == list(range(len(rows)))
+    assert sum(row["chunks"] for row in rows) == CONFIG["num_chunks"]
+    assert {"index", "stratum"}.isdisjoint(k for row in rows for k in row)
     assert sum(row["compressed_bytes"] for row in rows) == details["compressed_bytes"]
     assert sum(row["reference_bytes"] for row in rows) == details["reference_bytes"]
     summary = summarise(rows)

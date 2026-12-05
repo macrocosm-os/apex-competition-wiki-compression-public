@@ -1,9 +1,11 @@
 import collections
+import io
 import json
 
 import pytest
 
-from helpers import build_pool
+from build_pool import PAGE_END, PAGE_START
+from helpers import build_pool, synthetic_dump
 from pool import Pool
 
 
@@ -54,3 +56,74 @@ def test_truncated_pool_is_refused(tmp_path):
     (root / "pool.bin").write_bytes((root / "pool.bin").read_bytes()[: manifest["pool_bytes"] - 1])
     with pytest.raises(RuntimeError):
         Pool(root)
+
+
+def _small_pool(root, **kwargs):
+    root.mkdir()
+    return build_pool(root, num_blocks=128, dump=synthetic_dump(200_000, 3), **kwargs)
+
+
+def test_the_salt_decides_the_sample(tmp_path):
+    a = _small_pool(tmp_path / "a")
+    b = _small_pool(tmp_path / "b")
+    c = _small_pool(tmp_path / "c", salt_hex="11" * 32)
+    assert (a / "pool.bin").read_bytes() == (b / "pool.bin").read_bytes()
+    assert (a / "pool.bin").read_bytes() != (c / "pool.bin").read_bytes()
+
+
+def test_the_dump_name_decides_the_sample_too(tmp_path):
+    a = _small_pool(tmp_path / "a", dump_name="enwiki-1.xml.bz2")
+    b = _small_pool(tmp_path / "b", dump_name="enwiki-2.xml.bz2")
+    assert (a / "pool.bin").read_bytes() != (b / "pool.bin").read_bytes()
+
+
+@pytest.mark.parametrize("source", ["bz2", "stdin"])
+def test_every_way_of_reading_the_dump_gives_the_same_pool(tmp_path, source):
+    plain = _small_pool(tmp_path / "plain")
+    other = _small_pool(tmp_path / source, source=source)
+    assert (plain / "pool.bin").read_bytes() == (other / "pool.bin").read_bytes()
+    assert (plain / "manifest.json").read_text() == (other / "manifest.json").read_text()
+
+
+def test_a_read_boundary_anywhere_in_the_last_line_is_fine(tmp_path, monkeypatch):
+    import build_pool
+
+    dump = synthetic_dump(20_000, 5)
+    for size in range(1, 40):
+        monkeypatch.setattr(build_pool, "READ_BYTES", size)
+        pages = list(build_pool.iter_pages(io.BytesIO(dump)))
+        assert len(pages) == dump.count(PAGE_START)
+
+
+def test_the_pool_is_whole_pages_of_the_dump(tmp_path):
+    root = _small_pool(tmp_path / "p")
+    dump = (tmp_path / "p" / "dump.xml").read_bytes()
+    pages = [PAGE_START + p for p in (root / "pool.bin").read_bytes().split(PAGE_START)[1:]]
+    assert (root / "pool.bin").read_bytes().startswith(PAGE_START) and len(pages) > 2
+    assert len(set(pages)) == len(pages)
+    assert all(page.endswith(PAGE_END) and page in dump for page in pages[:-1])
+    assert pages[-1] in dump  # the last page is cut where the pool ends
+    assert len(pages) < dump.count(PAGE_START)
+
+
+def test_a_sample_smaller_than_the_pool_is_refused(tmp_path):
+    (tmp_path / "p").mkdir()
+    root = build_pool(tmp_path / "p", num_blocks=128, dump=synthetic_dump(200_000, 3), sample_rate=0.01, check=False)
+    assert not (root / "pool.bin").exists()
+
+
+def test_a_truncated_dump_is_refused(tmp_path):
+    dump = synthetic_dump(200_000, 3)
+    for cut in (dump[: len(dump) // 2], dump[: dump.rindex(b"</mediawiki>")]):
+        root = tmp_path / str(len(cut))
+        root.mkdir()
+        assert not (build_pool(root, num_blocks=16, dump=cut, sample_rate=1.0, check=False) / "pool.bin").exists()
+
+
+def test_manifest_fields(tmp_path):
+    manifest = json.loads((_small_pool(tmp_path / "p") / "manifest.json").read_text())
+    assert set(manifest) == {
+        "format", "block_bytes", "num_blocks", "live_blocks", "num_strata", "pool_bytes", "pool_sha256",
+        "pool_pages", "dump", "dump_pages", "dump_page_bytes", "sample_rate", "reference",
+        "reference_text_sha256", "reference_total_bytes",
+    }

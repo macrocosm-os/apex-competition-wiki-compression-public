@@ -6,9 +6,9 @@ the text that went in. Then it compresses a random subset of the chunks again as
 own: a chunk whose code length changes with the company it keeps scores the evaluation 0.
 Scoring rules are in scoring.py.
 
-Alongside /data/result.json the referee writes /data/history/chunks.jsonl: one row per chunk with
-its size, its compressibility band, the size of its stream and its outcome.
-tools/read_records.py reads that file.
+Alongside /data/result.json the referee writes /data/history/bands.jsonl: one row per
+compressibility band with its chunks' total size, the total size of their streams and how many
+were restored exactly. tools/read_records.py reads that file.
 """
 
 from __future__ import annotations
@@ -28,10 +28,10 @@ from typing import Any
 from gym_v1.client import PlayerClient, PlayerError  # vendored; see referee/gym_v1/
 from gym_v1.referee import RESULT_PATH, GameResult, Referee, RefereeContext
 from pool import Chunk, Pool
-from scoring import EXACT, MISMATCH, MISSING, ChunkResult, score
+from scoring import EXACT, MISMATCH, MISSING, ChunkResult, band_rows, score
 
 HISTORY_DIR = Path("/data/history")
-RECORD_FORMAT = "wiki-chunks/1"
+RECORD_FORMAT = "wiki-bands/1"
 DEFAULT_NUM_CHUNKS = 512
 MAX_NUM_CHUNKS = 1024
 DEFAULT_DEADLINE_MS = 240_000
@@ -269,10 +269,11 @@ class CompressionReferee(Referee):
         # A record is a debugging artifact: failing to write one must not change a scored evaluation.
         try:
             self._history_dir.mkdir(parents=True, exist_ok=True)
-            with (self._history_dir / "chunks.jsonl").open("w") as f:
-                for result in results:
-                    f.write(json.dumps({"format": RECORD_FORMAT, **result.row()}) + "\n")
-            return len(results)
+            rows = band_rows(results)
+            with (self._history_dir / "bands.jsonl").open("w") as f:
+                for row in rows:
+                    f.write(json.dumps({"format": RECORD_FORMAT, **row}) + "\n")
+            return len(rows)
         except OSError as e:
             print(f"history write failed: {type(e).__name__}: {e}", file=sys.stderr)
             return 0

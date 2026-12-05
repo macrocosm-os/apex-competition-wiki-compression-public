@@ -45,7 +45,7 @@
     "record_history": {
       "type": "boolean",
       "default": true,
-      "description": "Write the per-chunk record file /data/history/chunks.jsonl (about 80 KB at 512 chunks)."
+      "description": "Write the per-band record file /data/history/bands.jsonl."
     }
   }
 }

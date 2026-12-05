@@ -47,8 +47,9 @@ jobs:
       - run: python -m pip install --quiet -r requirements-dev.txt
       - name: Build a synthetic pool and the images
         run: |
-          python tools/make_synthetic_source.py /tmp/source.txt
-          python tools/build_pool.py --source /tmp/source.txt --skip-bytes 1000000 --out referee/pool
+          python tools/make_synthetic_source.py /tmp/dump.xml
+          python tools/build_pool.py --dump /tmp/dump.xml --reference-text /tmp/dump.xml --reference-bytes 1000000 \
+            --sample-rate 0.5 --pool-bytes 3000000 --out referee/pool
           docker build -q -f player/Dockerfile  -t wiki-player  .
           docker build -q -f referee/Dockerfile -t wiki-referee .
       - name: The reference model scores above zero through the full loop
@@ -60,4 +61,4 @@ jobs:
           assert result["terminal_reason"] == "completed", result["terminal_reason"]
           assert result["raw_scores"][0] > 1.0, result["raw_scores"]
           PY
-          python tools/read_records.py out/history/chunks.jsonl
+          python tools/read_records.py out/history/bands.jsonl

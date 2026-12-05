@@ -13,9 +13,10 @@ a better model of the text.
 - **Submission:** one `.onnx` file, at most 32 MB — a next-byte predictor (interface below).
 - **Score:** `raw_score` = compression ratio = original bytes / compressed bytes, **higher is
   better**, measured on a real compress → decompress round trip that must restore every byte.
-- **Reference model:** `baseline/baseline.onnx`, a one-layer GRU trained for 40 CPU-minutes,
-  scores **3.91** (2.05 bits per byte) on a stand-in pool cut from the end of `enwik8`. It is a
-  starting point, not a target.
+- **Reference model:** `baseline/baseline.onnx`, a one-layer GRU trained for 40 CPU-minutes on
+  `enwik8`, scores about **3.1** (2.6 bits per byte) on a stand-in pool built from the first part
+  of the dump (see [Running the real thing locally](#running-the-real-thing-locally)) and 3.9 on
+  the end of `enwik8`. It is a starting point, not a target.
 
 ## How an evaluation works
 
@@ -124,8 +125,10 @@ curl -LO https://mattmahoney.net/dc/enwik8.zip && unzip enwik8.zip
 # Train the reference model (about 40 minutes on a laptop CPU) and export it.
 python baseline/train_baseline.py --data enwik8 --minutes 40 --out my_model.onnx
 
-# Score it the way the evaluation does, on text it was not trained on.
+# Score it on text it was not trained on: the last 10 MB of enwik8 ...
 python tools/local_eval.py my_model.onnx --text enwik8 --offset 90000000 --chunks 512
+# ... or, closer to the evaluation, a stand-in pool (see "Running the real thing locally").
+python tools/local_eval.py my_model.onnx --text referee/pool/pool.bin --chunks 512
 ```
 
 `tools/local_eval.py` uses the same coder and the same model loader as the player image, so the
@@ -157,11 +160,18 @@ torch.onnx.export(
 
 ### The evaluation text
 
-The pool is English Wikipedia in the `enwik` format (XML dump with wiki markup): bytes
-100,000,000 to 500,000,000 of `enwik9`. The first 100 MB — `enwik8` — is left out and is yours to
-develop on; the pool itself is public too, and you may train on it. What you cannot know is which
-512 chunks a round will draw, and 32 MB of model cannot hold 400 MB of text — it has to learn how
-Wikipedia is written.
+The pool is 400 MB of English Wikipedia pages from the dump of 1 November 2026
+(`enwiki-20261101-pages-articles.xml.bz2`), in the dump's own XML with the wiki markup inside:
+whole `<page>` elements, one after another, cut into 4096-byte chunks. Which pages are in the pool
+is chosen with a secret key and is not published. The pool stays the same from round to round;
+the 512 chunks drawn from it change every round. You may train on any public text, that dump
+included.
+
+The dump holds every page the `pages-articles` file ships, not only articles: redirects,
+templates, modules, categories, and file and project pages too. Its pages also carry more XML
+than `enwik8` does (`<ns>`, `<redirect />`, `<parentid>`, `<origin>`, `<model>`, `<format>`, a
+`<sha1>` element, and `bytes` and `sha1` attributes on `<text>`), so `enwik8` is a convenient
+development set but not the format you are scored on.
 
 Chunks are grouped into 64 bands by how compressible a fixed reference model
 (`tools/reference.py`) finds them, and every round draws the same number of chunks from every
@@ -173,14 +183,16 @@ The evaluation is two containers on a private network: the **player** (your mode
 coder) and the **referee** (the pool, the draw, the check). To run exactly that:
 
 ```bash
-# A pool to evaluate on. This uses the tail of enwik8 as a stand-in for the real pool.
-python tools/build_pool.py --source enwik8 --skip-bytes 90000000 --out referee/pool
+# A stand-in pool. Any part of a recent dump will do; this is the first part of the 2026-11-01 dump.
+curl -LO https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles1.xml-p1p41242.bz2
+python tools/build_pool.py --dump enwiki-20261101-pages-articles1.xml-p1p41242.bz2 \
+    --reference-text enwik8 --sample-rate 0.2 --pool-bytes 100000000 --out referee/pool
 
 docker build -f player/Dockerfile  -t wiki-player  .
 docker build -f referee/Dockerfile -t wiki-referee .
 
 tools/run_local.sh my_model.onnx fixtures/input.json out
-python tools/read_records.py out/history/chunks.jsonl
+python tools/read_records.py out/history/bands.jsonl
 ```
 
 `run_local.sh` mounts your model read-only at `/app/submission.onnx`, gives both containers the
@@ -194,9 +206,10 @@ After a round completes, each submission's evaluation exposes:
 
 - **Result metadata** — compression ratio, bits per byte, how many chunks were restored exactly,
   the ratio per compressibility band, and the status and latency of each call.
-- **`history/chunks.jsonl`** — one row per chunk: its band, its size, the size of your stream for
-  it, the size the reference model reaches on it, and whether it was restored exactly.
-  `tools/read_records.py` reads it, re-derives the score from it and lists your worst chunks.
+- **`history/bands.jsonl`** — one row per compressibility band: how many chunks it held and how
+  many were restored exactly, their total size, the total size of your streams for them and the
+  total the reference model reaches. `tools/read_records.py` reads it, re-derives the score from it
+  and lists the bands where your model is furthest behind the reference.
 - **The player log** — one line per call with latency and status, plus the reason if your model
   was not accepted.
 

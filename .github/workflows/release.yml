@@ -1,4 +1,4 @@
-# RELEASE WORKFLOW — builds the evaluation pool from a pinned source, smoke-tests the full
+# RELEASE WORKFLOW — builds the evaluation pool from a pinned Wikipedia dump, smoke-tests the full
 # two-container loop on it, then builds, pushes and keyless-signs (cosign/OIDC) the player and
 # referee images. Model-rule screening is the platform's shared screener (see spec.yaml).
 #
@@ -7,12 +7,17 @@
 # platform's signature verification at sync time.
 #
 # Repository configuration this workflow needs:
-#   secret   POOL_SALT    64 hex characters. Keys the per-round draw; never changes between
-#                         releases unless the draw is meant to change.
+#   secret   POOL_SALT    64 hex characters. Keys, with the dump's name, which pages of the dump
+#                         form the pool, and keys each round's draw.
 #   variable POOL_SHA256  sha256 of pool.bin, printed in the first run's summary. Once set, a
 #                         release whose pool differs fails instead of shipping different text.
+#                         Clear it before the first release from a new dump or salt.
 #
-# The referee image holds the pool and POOL_SALT: its package must stay PRIVATE.
+# Dumps leave dumps.wikimedia.org after a few months. To rebuild later, point DUMP_URL at a mirror
+# that still holds the same file; DUMP_SHA1 and POOL_SHA256 check that nothing changed.
+#
+# The referee image holds the pool and POOL_SALT: its package must stay PRIVATE. Nothing that
+# names the sampled pages may reach the logs or the job summary.
 #
 # After a successful tagged run, copy the two digests from the job summary into spec.yaml
 # (`image.digest` and `referee.image.digest`). The platform pins by digest and rejects tags.
@@ -31,14 +36,16 @@ permissions:
 env:
   TOOLKIT_REPO: macrocosm-os/apex-competitions-builder
   TOOLKIT_REF: 49eb05e22a142ef2fe077545cc3e47ee3d9e86be
-  SOURCE_URL: https://mattmahoney.net/dc/enwik9.zip
-  SOURCE_BYTES: "1000000000"
-  # sha256 of enwik8, which is the first 100,000,000 bytes of enwik9 and the public development
-  # set. It is skipped from the pool and doubles as the integrity check on the download.
-  DEV_SET_SHA256: 2b49720ec4d78c3c9fabaee6e4179a5e997302b3a70029f30f2d582218c024a8
-  DEV_SET_BYTES: "100000000"
-  # The pool is the next 400 MB. The rest of the source never enters an image.
+  # The pool is a 400 MB sample of the pages of this dump, chosen with POOL_SALT.
+  DUMP_NAME: enwiki-20261101-pages-articles.xml.bz2
+  DUMP_URL: https://dumps.wikimedia.org/enwiki/20261101/enwiki-20261101-pages-articles.xml.bz2
+  DUMP_BYTES: "25899045155"
+  DUMP_SHA1: 8083bec4f852bff427a88c1a652e5b2fa284485e
+  SAMPLE_RATE: "0.01"
   POOL_BYTES: "400000000"
+  # The reference model that sorts blocks into strata is fitted on enwik8, the public development set.
+  REFERENCE_URL: https://mattmahoney.net/dc/enwik8.zip
+  REFERENCE_SHA256: 2b49720ec4d78c3c9fabaee6e4179a5e997302b3a70029f30f2d582218c024a8
   IMAGE_PREFIX: ghcr.io/macrocosm-os/apex-wiki-compression
 
 jobs:
@@ -65,13 +72,15 @@ jobs:
   images:
     needs: [preflight, tests]
     runs-on: ubuntu-latest
+    # Most of this is downloading the dump.
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: python -m pip install --quiet -r requirements-dev.txt
 
-      - name: Build the evaluation pool
+      - name: Check the build inputs
         env:
           POOL_SALT: ${{ secrets.POOL_SALT }}
           POOL_SHA256: ${{ vars.POOL_SHA256 }}
@@ -79,13 +88,30 @@ jobs:
           if ! [[ "$POOL_SALT" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::secret POOL_SALT must be set to 64 hex characters"; exit 1
           fi
-          curl -sSfL --retry 3 -o /tmp/source.zip "$SOURCE_URL"
-          unzip -q -o /tmp/source.zip -d /tmp/source
-          python tools/build_pool.py --source /tmp/source/enwik9 --out referee/pool \
-            --expect-source-bytes "$SOURCE_BYTES" \
-            --skip-bytes "$DEV_SET_BYTES" --expect-skipped-sha256 "$DEV_SET_SHA256" \
-            --max-pool-bytes "$POOL_BYTES" ${POOL_SHA256:+--expect-pool-sha256 "$POOL_SHA256"} \
-            --salt-hex "$POOL_SALT" > /tmp/manifest.json
+          if [ -n "$POOL_SHA256" ] && ! [[ "$POOL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::variable POOL_SHA256 must be empty or 64 hex characters"; exit 1
+          fi
+          sudo apt-get update -q >/dev/null && sudo apt-get install -y -q lbzip2 >/dev/null
+          curl -sSfL --retry 3 -o /tmp/reference.zip "$REFERENCE_URL"
+          unzip -q -o /tmp/reference.zip -d /tmp/reference
+          echo "$REFERENCE_SHA256  /tmp/reference/enwik8" | sha256sum -c --quiet -
+
+      - name: Build the evaluation pool
+        env:
+          POOL_SALT: ${{ secrets.POOL_SALT }}
+          POOL_SHA256: ${{ vars.POOL_SHA256 }}
+          USER_AGENT: apex-wiki-compression-release (${{ github.server_url }}/${{ github.repository }})
+        run: |
+          set -o pipefail
+          # The dump streams from the server through lbzip2 into the builder; only the sampled
+          # pages are written to disk.
+          python tools/fetch_dump.py "$DUMP_URL" --bytes "$DUMP_BYTES" --sha1 "$DUMP_SHA1" --user-agent "$USER_AGENT" \
+            | lbzip2 -dc \
+            | python tools/build_pool.py --dump - --dump-name "$DUMP_NAME" \
+                --reference-text /tmp/reference/enwik8 --expect-reference-sha256 "$REFERENCE_SHA256" \
+                --sample-rate "$SAMPLE_RATE" --pool-bytes "$POOL_BYTES" --work-dir "$RUNNER_TEMP" \
+                --out referee/pool ${POOL_SHA256:+--expect-pool-sha256 "$POOL_SHA256"} --salt-hex "$POOL_SALT" \
+                > /tmp/manifest.json
           {
             echo "### pool"
             echo '```json'
@@ -114,7 +140,7 @@ jobs:
           slowest = max(c["latency_s"] for c in a["metadata"]["details"]["calls"])
           assert slowest < 120, f"reference model used {slowest}s of a 240s deadline on this runner"
           PY
-          python tools/read_records.py out1/history/chunks.jsonl
+          python tools/read_records.py out1/history/bands.jsonl
 
       - uses: docker/login-action@v3
         if: startsWith(github.ref, 'refs/tags/')
